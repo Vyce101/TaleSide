@@ -71,4 +71,9 @@ test("blocked graph requests move to the backup model and Inspector shows which 
   const mixed = await app.call<InspectorChunkDetail>(`${base}/inspector-chunk?book=3&chunk=1&revision=${world.book_revision}`);
   deepEqual(mixed.passes.map(pass => [pass.model, pass.backup, pass.output === null]), [[FLASH_LITE, false, true], [GEMMA, true, false]]);
 
+  const corvin = JSON.stringify(["CORVIN", "CHARACTER"]);
+  const summary = await app.call<InspectorRecordDetail>(`${base}/inspector-record?record=${encodeURIComponent(corvin)}`);
+  deepEqual([summary.summary_model, summary.summary_backup, summary.backup_notes, summary.failures.length], [GEMMA, true, 0, 1]);
+  const map = await app.call<InspectorMap>(`${base}/inspector-map`);
+  deepEqual(map.nodes.map(node => [node.name, node.backup]).sort(), [["CORVIN", true], ["MARA", true]]);
 });

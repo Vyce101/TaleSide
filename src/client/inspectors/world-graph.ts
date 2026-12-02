@@ -1,4 +1,5 @@
 import type { InspectorMap, InspectorOverview, InspectorRecordDetail } from "../../shared/inspectors.js";
+import { failureList, modelLabel } from "./failures.js";
 import { choices, count, el, heading, iconControl, muted, notice, reader, setIconControl } from "./ui.js";
 import { createGraphMap } from "./graph-map.js";
 import { graphBrowser, graphConnections, revealGraphDetail } from "./graph-browser.js";
@@ -120,7 +121,10 @@ export function graphView(readGraph: ReadGraph, openSource: (marker: string, rev
       const badge = el("span", "inspector-extraction-type");
       badge.dataset.kind = record.type ? "entity" : "relationship";
       const sourceCount = el("span", "inspector-muted");
-      meta.append(badge, sourceCount);
+      const origin = el("span", "inspector-muted");
+      meta.append(badge, sourceCount, origin);
+      const backupOutput = el("details", "inspector-pass-text");
+      const failures = el("div");
       const connected = graphConnections(map);
       const pending = muted("Pending Summarization");
       const description = el("div");
@@ -134,6 +138,12 @@ export function graphView(readGraph: ReadGraph, openSource: (marker: string, rev
         pending.hidden = !summaryTab.disabled;
         badge.textContent = item.type ?? "Relationship";
         sourceCount.textContent = `${count(item.chunks)} ${item.chunks === 1 ? "source chunk" : "source chunks"}`;
+        const summarizedBy = item.summary_model ? `Summary: ${modelLabel(item.summary_model)}${item.summary_backup ? " (backup)" : ""}` : "";
+        const backupNotes = item.backup_notes ? `${count(item.backup_notes)} ${item.backup_notes === 1 ? "note" : "notes"} from backup passes` : "";
+        origin.textContent = [summarizedBy, backupNotes].filter(Boolean).join(" · ");
+        backupOutput.hidden = item.summary_output === null;
+        backupOutput.replaceChildren(el("summary", "", "Backup model output"), reader(item.summary_output ?? "", "Backup summary output"));
+        failures.replaceChildren(...(item.failures.length ? [heading("Failed Attempts"), failureList(item.failures)] : []));
         connected.update(item.id, item.type === null);
         const text = view === "raw" ? item.raw : item.summary ?? "";
         if (text === last.text && view === last.view) return;
@@ -141,7 +151,7 @@ export function graphView(readGraph: ReadGraph, openSource: (marker: string, rev
         description.replaceChildren(text ? reader(text, view === "raw" ? "Raw Description" : "Summarized Description",
           marker => openSource(marker, revision)) : muted("No description available."));
       };
-      target.replaceChildren(head, meta, toggle, pending, description, connected.root);
+      target.replaceChildren(head, meta, toggle, pending, description, backupOutput, failures, connected.root);
       renderDetail();
       if (!refresh) revealGraphDetail(head);
     } catch (error) {

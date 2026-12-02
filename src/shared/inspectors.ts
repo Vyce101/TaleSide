@@ -48,16 +48,19 @@ export type InspectorChunkDetail = InspectorChunk & {
 
 export type InspectorNode = { id: string; name: string; type: string | null; version: string; };
 export type InspectorEdge = InspectorNode & { source: string; target: string };
+// backup is true when the backup model wrote the summary or any source note.
 export type InspectorMap = {
   revision: string; mode: "extracted" | "resolving" | "ready" | "empty";
-  nodes: (InspectorNode & { source_notes: number })[];
-  edges: (InspectorEdge & { source_notes: number })[];
+  nodes: (InspectorNode & { source_notes: number; backup: boolean })[];
+  edges: (InspectorEdge & { source_notes: number; backup: boolean })[];
 };
 export type InspectorRecord = InspectorNode & {
   source?: string; target?: string; chunks: number; relationships: number;
   resolved: boolean; summarized: boolean; embedded: boolean;
 };
-export type InspectorRecordDetail = InspectorRecord & { raw: string; summary: string | null };
+export type InspectorRecordDetail = InspectorRecord & { raw: string; summary: string | null;
+  summary_model: string | null; summary_backup: boolean; summary_output: string | null; backup_notes: number;
+  failures: InspectorFailure[] };
 export type InspectorRecordPage = {
   entities: number; relationships: number; distribution: Record<string, number>;
   items: InspectorRecord[]; more: boolean;

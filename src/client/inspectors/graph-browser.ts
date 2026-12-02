@@ -4,11 +4,15 @@ import { button, count, el, iconControl, muted, patchList, search } from "./ui.j
 
 type GraphRecord = {
   id: string; name: string; type: string | null; source_notes?: number; group?: string; status?: string; text?: string;
+  backup?: boolean;
 };
 
+// Not a record type: /backup matches records the backup model summarized or took notes for.
+const BACKUP_FILTER = "backup-model";
 const filterOptions = [
   ["entity", ""], ["relationship", null],
   ...ENTITY_TYPES.map(type => [type.toLowerCase(), type] as const),
+  ["backup", BACKUP_FILTER],
 ] as const;
 const commands = new Map<string, string | null>([
   ...filterOptions, ["faction", "FACTION/GROUP"], ["group", "FACTION/GROUP"], ["rule", "SYSTEM_OR_WORLD_RULE"],
@@ -25,7 +29,8 @@ function matchingRecords(records: GraphRecord[], input: string) {
   }
   const query = command ? value.slice(command[0].length) : value === "/" ? "" : value;
   return records.filter(record => {
-    if (type !== undefined && (type === "" ? record.type === null : record.type !== type)) return false;
+    if (type === BACKUP_FILTER) { if (!record.backup) return false; }
+    else if (type !== undefined && (type === "" ? record.type === null : record.type !== type)) return false;
     return !query || [record.name, record.type ?? "relationship", record.group, record.text]
       .some(text => text?.toLowerCase().includes(query));
   });
@@ -44,7 +49,7 @@ export function graphBrowser(open: (id: string) => void) {
   const form = el("form", "inspector-map-search");
   const field = el("div", "inspector-graph-filter-field");
   const menu = graphFilterMenu(input, searchChanged);
-  const hint = muted("Type / to filter by record type.");
+  const hint = muted("Type / to filter by record type, or /backup for backup model records.");
   hint.id = `${menu.root.id}-hint`;
   input.setAttribute("aria-describedby", hint.id);
   field.append(input, menu.root);
@@ -186,8 +191,9 @@ function graphFilterMenu(input: HTMLInputElement, apply: () => void) {
     root,
     update(records: GraphRecord[]) {
       totals.clear();
-      for (const { type } of records) {
+      for (const { type, backup } of records) {
         totals.set(type, (totals.get(type) ?? 0) + 1);
+        if (backup) totals.set(BACKUP_FILTER, (totals.get(BACKUP_FILTER) ?? 0) + 1);
         if (type !== null) totals.set("", (totals.get("") ?? 0) + 1);
       }
       if (!root.hidden) show(true);
