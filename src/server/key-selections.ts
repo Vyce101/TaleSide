@@ -8,7 +8,7 @@ export const selections = {
   chat_profile_keys: ["chat_profiles", "TEXT", "chat_key_id"],
   tale_chat_keys: ["tale_settings", "INTEGER", "chat_key_id"],
 } as const;
-type Selection = keyof typeof selections | "world_extraction_keys";
+type Selection = keyof typeof selections | "world_extraction_keys" | "world_backup_keys";
 
 export function selectedKeys(db: DatabaseSync, table: Selection, owner: string | number) {
   return all<{ key_id: string }>(db, `SELECT key_id FROM ${table} WHERE owner_id = ? ORDER BY position`, owner)

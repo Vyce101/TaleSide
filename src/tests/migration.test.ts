@@ -85,6 +85,9 @@ test("a version 2 database keeps existing Tales and builds their search index", 
       DROP TABLE xray_blobs;
       DROP TABLE xray_captures;
       ALTER TABLE tale_messages DROP COLUMN xray_id;
+      DROP TABLE graph_failures;
+      DROP TABLE world_backup_keys;
+      ALTER TABLE worlds DROP COLUMN backup_settings;
       DROP TABLE graph_passes;
       DROP TABLE graph_chunks;
       DROP TABLE graph_records;

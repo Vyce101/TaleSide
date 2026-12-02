@@ -134,7 +134,8 @@ export class GraphJobs {
           INSERT INTO graph_chunks (book_id, index_number, chunk_number, complete) VALUES (?, ?, ?, ?)
           ON CONFLICT (book_id, index_number, chunk_number) DO UPDATE SET complete = excluded.complete
         `, ...key, Number(complete));
-        run(this.db, "INSERT INTO graph_passes VALUES (?, ?, ?, ?, ?)", ...key, pass, JSON.stringify(records));
+        run(this.db, "INSERT INTO graph_passes (book_id, index_number, chunk_number, pass, records) VALUES (?, ?, ?, ?, ?)",
+          ...key, pass, JSON.stringify(records));
       });
       activity.step("Extraction saved");
       return complete;

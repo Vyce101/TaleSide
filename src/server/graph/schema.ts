@@ -36,3 +36,28 @@ export const graphSchema = `
   CREATE INDEX graph_records_source ON graph_records (source) WHERE source IS NOT NULL;
   CREATE INDEX graph_records_target ON graph_records (target) WHERE target IS NOT NULL;
 `;
+
+// Records which model produced each pass and summary, and why requests failed, so blocks can be inspected later.
+export const backupSchema = `
+  ALTER TABLE worlds ADD COLUMN backup_settings TEXT;
+  CREATE TABLE world_backup_keys (
+    owner_id TEXT NOT NULL REFERENCES worlds ON DELETE CASCADE,
+    key_id TEXT NOT NULL REFERENCES provider_keys ON DELETE CASCADE,
+    position INTEGER NOT NULL, PRIMARY KEY (owner_id, position), UNIQUE (owner_id, key_id)
+  );
+  ALTER TABLE graph_passes ADD COLUMN model TEXT;
+  ALTER TABLE graph_passes ADD COLUMN key_name TEXT;
+  ALTER TABLE graph_passes ADD COLUMN backup INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE graph_passes ADD COLUMN output TEXT;
+  ALTER TABLE graph_records ADD COLUMN summary_model TEXT;
+  ALTER TABLE graph_records ADD COLUMN summary_backup INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE graph_records ADD COLUMN summary_output TEXT;
+  CREATE TABLE graph_failures (
+    id INTEGER PRIMARY KEY, world_id TEXT NOT NULL REFERENCES worlds ON DELETE CASCADE, index_number INTEGER NOT NULL,
+    book_id TEXT REFERENCES books ON DELETE CASCADE, chunk_number INTEGER, pass INTEGER, record_identity TEXT,
+    step TEXT NOT NULL, model TEXT NOT NULL, backup INTEGER NOT NULL, key_name TEXT, status INTEGER,
+    blocked INTEGER NOT NULL, message TEXT NOT NULL, details TEXT, at REAL NOT NULL
+  );
+  CREATE INDEX graph_failures_chunk ON graph_failures (book_id, index_number, chunk_number) WHERE book_id IS NOT NULL;
+  CREATE INDEX graph_failures_record ON graph_failures (world_id, index_number, record_identity) WHERE record_identity IS NOT NULL;
+`;
