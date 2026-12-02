@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldToServer } from "node:timers/promises";
 import { CHAT_MODELS } from "../../shared/models.js";
-import type { GraphProgress, GraphSettings, World } from "../../shared/types.js";
+import type { BackupSettings, GraphProgress, GraphSettings, World } from "../../shared/types.js";
 import { selectedKeys } from "../key-selections.js";
 import { all, get, run, transaction } from "../sqlite.js";
 import { encodeVector, type GeminiClient } from "../gemini.js";
@@ -22,6 +22,22 @@ type Chunk = { book_id: string; book: number; number: number; text: string; prec
 type Summary = { id: number; name: string; type: string | null; input: string };
 
 export class GraphRequestFailed extends Error {}
+
+export function readBackupSettings(value: unknown): BackupSettings | null {
+  const input = value === null || value === undefined ? {} : fields(value);
+  if (input.model === undefined || input.model === "") return null;
+  const model = CHAT_MODELS.find(model => model.id === input.model);
+  if (!model) throw new RequestError("Choose an available backup extraction model.");
+  if (typeof input.thinking_level !== "string" || !model.thinking_levels.includes(input.thinking_level)) {
+    throw new RequestError("Choose a backup extraction thinking level.");
+  }
+  return { model: model.id, thinking_level: input.thinking_level };
+}
+
+export function savedBackup(db: DatabaseSync, worldId: string): BackupSettings | null {
+  const saved = get<{ backup_settings: string | null }>(db, "SELECT backup_settings FROM worlds WHERE id = ?", worldId)?.backup_settings;
+  return saved ? JSON.parse(saved) : null;
+}
 
 export function readGraphSettings(value: unknown, chunkSize: number, required: boolean): GraphSettings {
   const input = value === undefined ? {} : fields(value);

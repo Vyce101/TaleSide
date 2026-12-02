@@ -43,6 +43,7 @@ export async function handleWorldRoute(request: IncomingMessage, response: Serve
         case "index-settings": return json(response, await worlds.saveSettings(id, input, false));
         case "clear-index": return json(response, worlds.clearIndex(id));
         case "extraction-key": worlds.setKeys(id, "extraction", input.key_ids); break;
+        case "backup": return json(response, worlds.saveBackup(id, input));
         case "book-order":
         case "rename-book":
         case "remove-book": return json(response, worlds.editBooks(id, action, input));

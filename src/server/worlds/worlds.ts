@@ -4,7 +4,7 @@ import type { Book, World, WorldSettings } from "../../shared/types.js";
 import type { Artwork } from "../artwork.js";
 import { EMBEDDING_MODEL, EMBEDDING_MODELS } from "../gemini.js";
 import type { GraphIndexes } from "../graph/indexes.js";
-import { readGraphSettings } from "../graph/jobs.js";
+import { readBackupSettings, readGraphSettings, savedBackup } from "../graph/jobs.js";
 import { saveSelection, selectedKeys } from "../key-selections.js";
 import type { ProviderKeys } from "../keys.js";
 import { all, get, run, transaction } from "../sqlite.js";
@@ -47,6 +47,7 @@ export class Worlds {
       graph: graph_settings === null ? null : JSON.parse(graph_settings),
       ...this.indexing.progress(row, total_chunks, embedded_chunks, extractedChunks),
       extraction_key_ids: selectedKeys(this.db, "world_extraction_keys", row.id),
+      backup: savedBackup(this.db, row.id), backup_key_ids: selectedKeys(this.db, "world_backup_keys", row.id),
       description: description ?? WORLD_DESCRIPTION, openings: openings ? JSON.parse(openings) : [FIRST_MESSAGE],
       artwork: image ? `/api/worlds/${row.id}/artwork?v=${image.version}` : null,
       can_play: this.canPlay(row),
@@ -104,6 +105,8 @@ export class Worlds {
     const settings = this.settings(input, !!books.length);
     const story = this.story(input.description ?? WORLD_DESCRIPTION, input.openings ?? [FIRST_MESSAGE]);
     const spec = EMBEDDING_MODELS.find(model => model.id === settings.model)!;
+    const backup = readBackupSettings(input.backup);
+    const backupKeys = this.keys.validate(input.backup_key_ids ?? []);
     const prepared = await prepareBooks(books, settings.max_chunk_size);
     if (get(this.db, "SELECT 1 FROM worlds WHERE id = ? AND status <> 'draft'", id)) return this.detail(id);
     this.keys.validate(settings.key_ids, !!books.length);
@@ -117,6 +120,8 @@ export class Worlds {
       saveSelection(this.db, "world_extraction_keys", id, settings.extraction_key_ids);
       saveSelection(this.db, "world_embedding_keys", id, settings.key_ids);
       saveSelection(this.db, "world_retrieval_keys", id, settings.key_ids);
+      run(this.db, "UPDATE worlds SET backup_settings = ? WHERE id = ?", backup && JSON.stringify(backup), id);
+      saveSelection(this.db, "world_backup_keys", id, backupKeys);
       if (books.length) this.keys.remember(settings.model, settings.key_ids);
       this.storeBooks(id, 1, 1, prepared, true);
       if (artwork) this.storeArtwork(id, artwork);
@@ -238,6 +243,18 @@ export class Worlds {
       const table = kind === "embedding" ? "world_embedding_keys" : kind === "retrieval" ? "world_retrieval_keys" : "world_extraction_keys";
       saveSelection(this.db, table, id, ids);
     });
+  }
+
+  // Unlike the other extraction settings, the backup stays editable after indexing starts so a blocked World can resume.
+  saveBackup(id: string, input: Record<string, unknown>) {
+    this.editable(id);
+    const backup = readBackupSettings(input.backup);
+    const keys = this.keys.validate(input.key_ids ?? []);
+    transaction(this.db, () => {
+      run(this.db, "UPDATE worlds SET backup_settings = ? WHERE id = ?", backup && JSON.stringify(backup), id);
+      saveSelection(this.db, "world_backup_keys", id, keys);
+    });
+    return this.detail(id);
   }
 
   async saveSettings(id: string, input: Record<string, unknown>, start: boolean) {

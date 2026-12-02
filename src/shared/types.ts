@@ -1,6 +1,8 @@
 export type GraphSettings = {
   model: string; thinking_level: string; preceding_context: number; gleaning_passes: number;
 };
+/** A second Gemini model for extraction and summary requests that Google blocks on the main model. */
+export type BackupSettings = { model: string; thinking_level: string };
 export type GraphProgress = { combined: number; summarized: number; embedded: number };
 export type WorldStatus = "unindexed" | "creating" | "pausing" | "paused" | "failed" | "ready";
 export type Book = { id: string; number: number; name: string; filename: string; total_chunks: number; embedded_chunks: number; extracted_chunks: number };
@@ -11,6 +13,7 @@ export type World = {
   description: string; openings: string[];
   embedding_key_ids: string[]; retrieval_key_ids: string[]; extraction_key_ids: string[]; books: Book[];
   graph: GraphSettings | null; graph_progress: GraphProgress | null;
+  backup: BackupSettings | null; backup_key_ids: string[];
 };
 export type EmbeddingModel = { id: string; dimensions: number; max_token_limit: number };
 export type KeySummary = { id: string; nickname: string; suffix: string | null; worlds: { id: string; name: string }[] };

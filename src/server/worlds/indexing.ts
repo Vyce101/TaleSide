@@ -4,7 +4,7 @@ import type { GraphProgress, GraphSettings } from "../../shared/types.js";
 import { EMBEDDING_MODELS, encodeVector, tokenBody, type GeminiClient } from "../gemini.js";
 import { MAX_GRAPH_ATTEMPTS } from "../graph/extraction.js";
 import type { GraphIndexes } from "../graph/indexes.js";
-import { GraphJobs, GraphRequestFailed } from "../graph/jobs.js";
+import { GraphJobs, GraphRequestFailed, savedBackup } from "../graph/jobs.js";
 import { selectedKeys } from "../key-selections.js";
 import type { ProviderKeys } from "../keys.js";
 import { all, get, run } from "../sqlite.js";
@@ -77,6 +77,9 @@ export class WorldIndexing {
     if (!["paused", "failed"].includes(world.status)) throw new RequestError("This World has already changed state.", 409);
     this.keys.validate(selectedKeys(this.db, "world_embedding_keys", id), true);
     if (world.graph_settings) this.keys.validate(selectedKeys(this.db, "world_extraction_keys", id), true);
+    if (world.graph_settings && savedBackup(this.db, id) && !selectedKeys(this.db, "world_backup_keys", id).length) {
+      throw new RequestError("Choose at least one backup extraction key, or clear the backup model.", 409);
+    }
     run(this.db, "UPDATE worlds SET status = 'creating', error = NULL WHERE id = ?", id);
     this.wake();
   }
