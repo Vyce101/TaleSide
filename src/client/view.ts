@@ -84,9 +84,7 @@ export function worldRows(entries: World[], active: World | undefined, searching
     return `<li><button class="world-row" type="button" data-action="open-world" data-id="${world.id}" data-tooltip="${name}"
       ${world.id === active?.id ? 'aria-current="true"' : ''}>
       ${avatar(world)}<span class="world-name">${name}</span>
-      <progress max="100" value="${world.progress}" aria-label="${name} indexing" ${hasJob ? "" : "hidden"}></progress>
-      <span class="progress-text" ${world.status === "ready" ? "hidden" : ""}>${escapeHtml(worldIndexStatus(world))}</span>
-    </button></li>`;
+      <progress max="100" value="${world.progress}" aria-label="${name} indexing" ${hasJob ? "" : "hidden"}></progress>    </button></li>`;
   }).join("");
 }
 

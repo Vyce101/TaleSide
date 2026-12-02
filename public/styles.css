@@ -565,7 +565,6 @@ input:not([type="range"]), select, textarea {
 button.world-row:hover { background: #ffffff12; }
 .world-row .avatar { width: 50px; height: 50px; }
 .world-name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 650; }
-.world-row .progress-text { color: var(--muted); font-size: 11px; }
 .world-row progress, .world-index-progress progress {
   height: 3px;
   appearance: none;
@@ -903,7 +902,6 @@ dialog label input { display: block; margin-top: 5px; }
 .toast-card:hover, .toast-card:focus-visible { background: #2b392f; }
 .toast-card:focus-visible { outline-offset: -3px; }
 .toast-leaving { opacity: 0; }
-.world-row .progress-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .world-index-progress span { overflow-wrap: anywhere; }
 
 #artwork-dialog { width: max-content; max-width: calc(100vw - 20px); }
