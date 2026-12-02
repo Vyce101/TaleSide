@@ -54,4 +54,14 @@ test("blocked graph requests move to the backup model and Inspector shows which 
   // The blocked chunk stays on the backup model for its gleaning pass.
   equal(mainCalls.filter(call => call.startsWith("Blocked chapter.")).length, 1);
 
+  const base = `/api/worlds/${world.id}`;
+  const chunk = await app.call<InspectorChunkDetail>(`${base}/inspector-chunk?book=2&chunk=1&revision=${world.book_revision}`);
+  deepEqual(chunk.passes.map(pass => [pass.model, pass.backup, pass.key_name]), [[GEMMA, true, "Backup"], [GEMMA, true, "Backup"]]);
+  ok(chunk.passes[0].output?.includes("MARA"));
+  ok(chunk.passes[0].input.endsWith("#### Excerpt\nBlocked chapter."));
+  deepEqual(chunk.failures.map(failure => [failure.model, failure.backup, failure.blocked, failure.key_name, failure.details]),
+    [[FLASH_LITE, false, true, "Main", { block_reason: "PROHIBITED_CONTENT" }]]);
+  const mixed = await app.call<InspectorChunkDetail>(`${base}/inspector-chunk?book=3&chunk=1&revision=${world.book_revision}`);
+  deepEqual(mixed.passes.map(pass => [pass.model, pass.backup, pass.output === null]), [[FLASH_LITE, false, true], [GEMMA, true, false]]);
+
 });

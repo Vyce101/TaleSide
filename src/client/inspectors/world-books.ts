@@ -1,6 +1,7 @@
 import type { ChunkStatus, InspectorBookPage, InspectorChunkRow, InspectorChunkDetail, InspectorOverview } from "../../shared/inspectors.js";
 import type { Book } from "../../shared/types.js";
 import { icon } from "../view.js";
+import { failureList, modelLabel } from "./failures.js";
 import { backControl, button, count, el, heading, muted, notice, patchList, reader, readerHeading, setMeter } from "./ui.js";
 
 type LoadBookPage = (bookId: string, offset: number) => Promise<InspectorBookPage>;
@@ -73,9 +74,21 @@ export function chunkReader(chunk: InspectorChunkDetail, initial: "extraction" |
       const label = pass.number ? `Gleaning pass ${pass.number}` : "Initial extraction";
       const totalEntities = pass.records.filter(item => item.kind === "entity").length;
       const summary = el("summary", "inspector-pass-summary");
-      summary.append(el("span", "", label), el("small", "inspector-muted",
+      const model = pass.model ? `${modelLabel(pass.model)}${pass.backup ? " (backup)" : ""}` : "Model not recorded";
+      const title = el("span", "", `${label} · ${model}`);
+      if (pass.backup) title.append(" ", flag("Backup"));
+      summary.append(title, el("small", "inspector-muted",
         pass.records.length ? extractionCounts(totalEntities, pass.records.length - totalEntities) : "Empty"));
       row.append(summary);
+      if (pass.key_name) row.append(muted(`Key: ${pass.key_name}`));
+      const input = el("details", "inspector-pass-text");
+      input.append(el("summary", "", "Input"), reader(pass.input, `${label} input`));
+      row.append(input);
+      if (pass.output !== null) {
+        const output = el("details", "inspector-pass-text");
+        output.append(el("summary", "", "Backup model output"), reader(pass.output, `${label} output`));
+        row.append(output);
+      }
       for (const item of pass.records) {
         const card = el("article", "inspector-extraction-card");
         card.dataset.kind = item.kind;
@@ -89,6 +102,7 @@ export function chunkReader(chunk: InspectorChunkDetail, initial: "extraction" |
       }
       body.append(row);
     }
+    if (chunk.failures.length) body.append(heading("Failed Attempts"), failureList(chunk.failures));
   }
   root.append(tabs, body);
   chooseView(initial === "extraction" ? extractionTab : textTab);
@@ -234,4 +248,10 @@ export function booksView(loadBookPage: LoadBookPage, openChunk: (book: number, 
       patchList(list, data.world.books, book => book.id, bookRow, updateBook);
     },
   };
+}
+
+function flag(text: string, kind = "backup") {
+  const badge = el("span", "inspector-chunk-flag", text);
+  badge.dataset.kind = kind;
+  return badge;
 }

@@ -3,6 +3,8 @@ import type { Extraction } from "../../shared/extraction.js";
 import type {
   ActivityDetail, ActivityKind, ChunkStatus, InspectorBookPage, InspectorChunk, InspectorChunkRow, InspectorChunkDetail, InspectorOverview, InspectorStage,
 } from "../../shared/inspectors.js";
+import { extractionPrompt, newRecords } from "../graph/extraction.js";
+import { readFailures } from "./graph-failures.js";
 import type { World } from "../../shared/types.js";
 import { all, get } from "../sqlite.js";
 import { identifier, RequestError, whole } from "../validation.js";
@@ -17,7 +19,6 @@ const chunkStatus = `c.number, c.vector IS NOT NULL AS embedded,
 const chunkJoin = `FROM books b JOIN chunks c ON c.book_id = b.id
   LEFT JOIN graph_chunks g ON g.book_id = b.id AND g.index_number = c.index_number AND g.chunk_number = c.number`;
 const chunkScope = "b.world_id = ? AND c.index_number = ?";
-
 function stages(world: World, activeNames: string[]): InspectorStage[] {
   const live = world.status === "creating" || world.status === "pausing";
   const quiet = world.status === "paused" ? "Paused" : world.status === "failed" ? "Interrupted" : "Waiting";
@@ -131,14 +132,23 @@ export class WorldInspector {
       WHERE ${chunkScope} AND b.number = ? AND c.number = ?
     `, overlap, overlap, overlap, id, world.index_number, book, number);
     if (!row) throw new RequestError("This chunk could not be found.", 404);
-    const passes = all<{ pass: number; records: string }>(this.db, `
-      SELECT pass, records FROM graph_passes
+    const saved = all<{ pass: number; records: string; model: string | null; key_name: string | null; backup: number; output: string | null }>(this.db, `
+      SELECT pass, records, model, key_name, backup, output FROM graph_passes
       WHERE book_id = ? AND index_number = ? AND chunk_number = ? ORDER BY pass
-    `, row.book_id, world.index_number, number).map(pass => ({ number: pass.pass, records: JSON.parse(pass.records) as Extraction[] }));
+    `, row.book_id, world.index_number, number);
+    // Rebuild each pass prompt the same way extraction did instead of storing it.
+    let earlier: Extraction[] = [];
+    const passes = saved.map(pass => {
+      const records = JSON.parse(pass.records) as Extraction[];
+      const input = extractionPrompt(row.preceding, row.text, pass.pass ? earlier : undefined);
+      earlier = newRecords([...earlier, ...records], []);
+      return { number: pass.pass, records, model: pass.model, key_name: pass.key_name, backup: Boolean(pass.backup), input, output: pass.output };
+    });
+    const failures = readFailures(this.db, "book_id = ? AND index_number = ? AND chunk_number = ?", row.book_id, world.index_number, number);
     const status = this.chunk(world, row, book);
     return { ...status, book, book_name: row.book_name, text: row.text,
       preceding: row.started || status.extraction === "running" ? row.preceding : "",
-      embedded_characters: row.embedded ? row.embedded_characters : null, characters: row.characters, passes };
+      embedded_characters: row.embedded ? row.embedded_characters : null, characters: row.characters, passes, failures };
   }
 
   activityDetail(id: string, operation: number): ActivityDetail {
