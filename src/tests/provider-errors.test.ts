@@ -1,8 +1,8 @@
-import { deepEqual, doesNotMatch, equal, match, rejects } from "node:assert/strict";
+import { deepEqual, doesNotMatch, equal, match, ok, rejects } from "node:assert/strict";
 import { test } from "node:test";
 import type { ActivityDetail, InspectorOverview } from "../shared/inspectors.js";
 import type { GenerationEvent, Tale } from "../shared/types.js";
-import { gemini } from "../server/gemini.js";
+import { ContentBlocked, gemini } from "../server/gemini.js";
 import { RequestError } from "../server/validation.js";
 import { fakeProvider, fixture, id, until } from "./fixture.js";
 
@@ -104,8 +104,25 @@ test("graph requests report Gemini block, cutoff, and timeout reasons", async t 
     }
   }
 
-  await rejects(extract, /Gemini blocked the prompt \(PROHIBITED_CONTENT\)/);
+  await rejects(extract, (error: unknown) => {
+    ok(error instanceof ContentBlocked);
+    match(error.message, /Gemini blocked the prompt \(PROHIBITED_CONTENT\)/);
+    deepEqual(error.details, { block_reason: "PROHIBITED_CONTENT", block_reason_message: undefined, safety_ratings: undefined });
+    return true;
+  });
+  const ratings = [{ category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", probability: "HIGH" }];
+  packet = { candidates: [{ finishReason: "SAFETY", finishMessage: "Withheld.", safetyRatings: ratings }] };
+  await rejects(extract, (error: unknown) => {
+    ok(error instanceof ContentBlocked);
+    deepEqual(error.details, { finish_reason: "SAFETY", finish_message: "Withheld.", safety_ratings: ratings });
+    return true;
+  });
   packet = { candidates: [{ finishReason: "MAX_TOKENS" }] };
+  await rejects(extract, (error: unknown) => {
+    ok(!(error instanceof ContentBlocked));
+    match(String(error), /Gemini stopped generation \(MAX_TOKENS\)/);
+    return true;
+  });
   await rejects(extract, /Gemini stopped generation \(MAX_TOKENS\)/);
   fetchMock.mock.mockImplementation(async () => new Response(new ReadableStream({
     start(controller) {

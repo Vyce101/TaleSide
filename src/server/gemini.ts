@@ -35,6 +35,17 @@ class ProviderError extends RequestError {
   }
 }
 
+// Stop reasons where Google withheld the content. Other stop reasons are ordinary failures.
+const BLOCKED_FINISH_REASONS = new Set(["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"]);
+export type BlockDetails = {
+  block_reason?: string; block_reason_message?: string; finish_reason?: string; finish_message?: string; safety_ratings?: unknown;
+};
+
+/** Google withheld the prompt or response. Carries the raw block fields so they can be saved and shown. */
+export class ContentBlocked extends RequestError {
+  constructor(message: string, readonly details: BlockDetails) { super(message, 502); }
+}
+
 async function readError(response: Response) {
   const reader = response.body?.getReader();
   if (!reader) return null;
@@ -141,10 +152,18 @@ export const gemini: GeminiClient = {
           if (Number.isSafeInteger(tokens) && tokens >= 0) options?.onPromptTokens?.(tokens);
           const candidate = packet.candidates?.[0];
           if (options?.requireComplete) {
-            const blocked = packet.promptFeedback?.blockReason;
+            const feedback = packet.promptFeedback;
+            const blocked = feedback?.blockReason;
             const finish = candidate?.finishReason;
             if (blocked && blocked !== "BLOCK_REASON_UNSPECIFIED") {
-              throw new ProviderError(502, `Gemini blocked the prompt (${blocked}).`, key);
+              throw new ContentBlocked(`Gemini blocked the prompt (${blocked}).`, {
+                block_reason: blocked, block_reason_message: feedback.blockReasonMessage, safety_ratings: feedback.safetyRatings,
+              });
+            }
+            if (BLOCKED_FINISH_REASONS.has(finish)) {
+              throw new ContentBlocked(`Gemini stopped generation (${finish}).`, {
+                finish_reason: finish, finish_message: candidate.finishMessage, safety_ratings: candidate.safetyRatings,
+              });
             }
             if (finish && finish !== "STOP" && finish !== "FINISH_REASON_UNSPECIFIED") {
               throw new ProviderError(502, `Gemini stopped generation (${finish}).`, key);
