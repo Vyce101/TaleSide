@@ -11,7 +11,7 @@ import { avatar, iconButton, searchInput, worldRows } from "../view.js";
 import { editorMarkup, processing, renderBooks, renderIndex, upload, type EditableBook } from "./form.js";
 
 type Editor = { description: string; openings: string[]; id: string; world?: World; books: EditableBook[]; keyIds: string[];
-  extractionKeyIds: string[]; artwork?: File;
+  extractionKeyIds: string[]; backupKeyIds: string[]; artwork?: File;
   pendingPortrait?: string; dirty: boolean; busy: boolean; settingsSave?: Promise<void> };
 
 type WorldEditorOptions = {
@@ -23,6 +23,13 @@ type WorldEditorOptions = {
   onWorldUpdated: (world: World) => void;
   onEditorChanged: () => void;
 };
+
+function fillThinkingLevels(select: HTMLSelectElement, modelId: string, selected = "") {
+  const levels = CHAT_MODELS.find(item => item.id === modelId)?.thinking_levels ?? [];
+  select.replaceChildren(new Option("Choose a thinking level", ""), ...levels.map(level =>
+    new Option(level === "XHIGH" ? "Extra high" : level[0] + level.slice(1).toLowerCase(), level)));
+  select.value = selected;
+}
 
 export function createWorldEditor({ currentWorld, isOpen, showWorldPanel, enterWorld, goHome, onWorldUpdated, onEditorChanged }: WorldEditorOptions) {
   let editor: Editor | undefined;
@@ -110,7 +117,7 @@ export function createWorldEditor({ currentWorld, isOpen, showWorldPanel, enterW
     closeWorldEditor();
     const form: Editor = {
       id: world?.id ?? newId(), world, books: world?.books ?? [], keyIds: world?.embedding_key_ids ?? keySettings.defaults.key_ids,
-      extractionKeyIds: world?.extraction_key_ids ?? [], dirty: false, busy: false, description: world?.description ?? WORLD_DESCRIPTION, openings: [...(world?.openings ?? [FIRST_MESSAGE])],
+      extractionKeyIds: world?.extraction_key_ids ?? [], backupKeyIds: world?.backup_key_ids ?? [], dirty: false, busy: false, description: world?.description ?? WORLD_DESCRIPTION, openings: [...(world?.openings ?? [FIRST_MESSAGE])],
     };
     editor = form;
     onEditorChanged();
@@ -123,6 +130,7 @@ export function createWorldEditor({ currentWorld, isOpen, showWorldPanel, enterW
     if (![...model.options].some(option => option.value === selected)) model.add(new Option(selected, selected));
     model.value = selected;
     bindGraphSettings(form);
+    bindBackupSettings(form);
 
     const name = element<HTMLInputElement>("world-name-input");
     name.addEventListener("input", () => markDirty(form));
@@ -203,13 +211,7 @@ export function createWorldEditor({ currentWorld, isOpen, showWorldPanel, enterW
     const overlap = element<HTMLInputElement>("world-preceding-context");
     const chunk = element<HTMLInputElement>("world-chunk-size");
     let defaultOverlap = !form.world?.graph || form.world.graph.preceding_context === Math.round(chunk.valueAsNumber / 10);
-    const chooseThinking = (selected = "") => {
-      const spec = CHAT_MODELS.find(item => item.id === model.value);
-      const levels = spec?.thinking_levels ?? [];
-      thinking.replaceChildren(new Option("Choose a thinking level", ""), ...levels.map(level =>
-        new Option(level === "XHIGH" ? "Extra high" : level[0] + level.slice(1).toLowerCase(), level)));
-      thinking.value = selected;
-    };
+    const chooseThinking = (selected = "") => fillThinkingLevels(thinking, model.value, selected);
     model.replaceChildren(new Option("Choose an extraction model", ""), ...CHAT_MODELS.map(item => new Option(item.label, item.id)));
     model.value = form.world?.graph?.model ?? "";
     chooseThinking(form.world?.graph?.thinking_level);
@@ -224,6 +226,32 @@ export function createWorldEditor({ currentWorld, isOpen, showWorldPanel, enterW
         if (form.world?.status === "unindexed") saveIndexSettings(form);
       });
     }
+  }
+
+  function bindBackupSettings(form: Editor) {
+    const model = element<HTMLSelectElement>("world-backup-model");
+    const thinking = element<HTMLSelectElement>("world-backup-thinking");
+    model.replaceChildren(new Option("None", ""), ...CHAT_MODELS.map(item => new Option(item.label, item.id)));
+    model.value = form.world?.backup?.model ?? "";
+    fillThinkingLevels(thinking, model.value, form.world?.backup?.thinking_level);
+    model.addEventListener("change", () => {
+      fillThinkingLevels(thinking, model.value, CHAT_MODELS.find(item => item.id === model.value)?.default_thinking);
+      refreshEditor(form);
+      void saveBackup(form);
+    });
+    thinking.addEventListener("change", () => { void saveBackup(form); });
+  }
+
+  function readBackup(form: Editor) {
+    const model = element<HTMLSelectElement>("world-backup-model").value;
+    const backup = model ? { model, thinking_level: element<HTMLSelectElement>("world-backup-thinking").value } : null;
+    return { backup, key_ids: form.backupKeyIds };
+  }
+
+  // A new World sends its backup with the create request.
+  async function saveBackup(form: Editor) {
+    markDirty(form);
+    if (form.world) await runWorldAction(form, "backup", readBackup(form));
   }
 
   function bindWorldStory(form: Editor) {
@@ -324,6 +352,11 @@ export function createWorldEditor({ currentWorld, isOpen, showWorldPanel, enterW
       if (form.world?.status === "unindexed") saveIndexSettings(form);
       else if (form.world?.graph) void runWorldAction(form, "extraction-key", { key_ids: ids });
     }, processing(form.world) || form.busy);
+    form.backupKeyIds = form.backupKeyIds.filter(id => available.has(id));
+    renderKeyPicker("world-backup-key", form.backupKeyIds, ids => {
+      form.backupKeyIds = ids;
+      void saveBackup(form);
+    }, processing(form.world) || form.busy);
   }
 
   function readSettings(form: Editor): WorldSettings {
@@ -347,6 +380,9 @@ export function createWorldEditor({ currentWorld, isOpen, showWorldPanel, enterW
     if (!settings.graph.model) error = "Choose an extraction model.";
     else if (!settings.graph.thinking_level) error = "Choose an extraction thinking level.";
     else if (!settings.extraction_key_ids.length) error = "Choose at least one extraction key.";
+    else if (element<HTMLSelectElement>("world-backup-model").value && !element<HTMLSelectElement>("world-backup-thinking").value) {
+      error = "Choose a backup extraction thinking level.";
+    }
     if (!error) return true;
     element("world-extraction-model").closest("details")!.open = true;
     showError("world-error", error);
@@ -385,7 +421,8 @@ export function createWorldEditor({ currentWorld, isOpen, showWorldPanel, enterW
       await runWorldAction(form, "start-index", { ...settings, book_revision: form.world.book_revision });
       return;
     }
-    const worldSettings = { ...settings, description: form.description, openings: form.openings };
+    const { backup, key_ids: backup_key_ids } = readBackup(form);
+    const worldSettings = { ...settings, description: form.description, openings: form.openings, backup, backup_key_ids };
     const newWorld = await runWorldAction(form, "create", upload(worldSettings, form.books, form.artwork));
     if (!newWorld) return;
     closeWorldEditor();
@@ -448,9 +485,11 @@ export function createWorldEditor({ currentWorld, isOpen, showWorldPanel, enterW
     }
     const keyPickerNeedsRefresh = processing(previous) !== processing(updatedWorld)
       || JSON.stringify(previous.embedding_key_ids) !== JSON.stringify(updatedWorld.embedding_key_ids)
-      || JSON.stringify(previous.extraction_key_ids) !== JSON.stringify(updatedWorld.extraction_key_ids);
+      || JSON.stringify(previous.extraction_key_ids) !== JSON.stringify(updatedWorld.extraction_key_ids)
+      || JSON.stringify(previous.backup_key_ids) !== JSON.stringify(updatedWorld.backup_key_ids);
     if (keyPickerNeedsRefresh) {
       form.keyIds = updatedWorld.embedding_key_ids;
+      form.backupKeyIds = updatedWorld.backup_key_ids;
       if (updatedWorld.graph) form.extractionKeyIds = updatedWorld.extraction_key_ids;
       if (!form.busy) updateWorldEditorKeys();
     }

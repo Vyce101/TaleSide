@@ -53,6 +53,15 @@ export function editorMarkup(world: World | undefined, indexingOpen: boolean | u
         <label for="world-extraction-key-toggle">Extraction keys</label>
         <div id="world-extraction-key"></div>
         <div class="setting-with-hint">
+          <label for="world-backup-model">Backup extraction model</label>
+          ${settingHint("When the backup model is used", "Used only when Google blocks a request on the extraction model. Covers extraction, gleaning passes, and graph summaries. You can change it at any time.")}
+        </div>
+        <select id="world-backup-model"></select>
+        <label for="world-backup-thinking">Backup thinking level</label>
+        <select id="world-backup-thinking"></select>
+        <label for="world-backup-key-toggle">Backup keys</label>
+        <div id="world-backup-key"></div>
+        <div class="setting-with-hint">
           <label for="world-preceding-context">Context from the previous chunk (characters)</label>
           ${settingHint("How previous-chunk context helps", "Includes the end of the previous chunk so the model can identify speakers and resolve references. It only extracts facts from the current chunk.")}
         </div>
@@ -152,6 +161,9 @@ export function renderIndex(world: World | undefined, books: EditableBook[], bus
   for (const id of ["world-extraction-model", "world-extraction-thinking", "world-preceding-context", "world-gleaning-passes"]) {
     element<HTMLInputElement | HTMLSelectElement>(id).disabled = graphLocked || Boolean(busy || processing(world));
   }
+  const backupLocked = busy || processing(world);
+  element<HTMLSelectElement>("world-backup-model").disabled = backupLocked;
+  element<HTMLSelectElement>("world-backup-thinking").disabled = backupLocked || !element<HTMLSelectElement>("world-backup-model").value;
   element("book-upload").hidden = processing(world);
   element<HTMLButtonElement>("add-world-books").disabled = busy;
   element<HTMLInputElement>("world-books-input").disabled = processing(world) || busy;
