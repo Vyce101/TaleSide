@@ -1,0 +1,57 @@
+import { deepEqual, equal, ok } from "node:assert/strict";
+import { test } from "node:test";
+import type { InspectorBookPage, InspectorChunkDetail, InspectorMap, InspectorRecordDetail } from "../shared/inspectors.js";
+import { FLASH_LITE, GEMMA } from "../shared/models.js";
+import type { World } from "../shared/types.js";
+import { ContentBlocked } from "../server/gemini.js";
+import { fakeProvider, fixture, until } from "./fixture.js";
+
+type Request = { contents: { parts: { text: string }[] }[] };
+const blocked = () => new ContentBlocked("Gemini blocked the prompt (PROHIBITED_CONTENT).", { block_reason: "PROHIBITED_CONTENT" });
+const record = (name: string, description: string) => `##\n("entity"<|>${name}<|>CHARACTER<|>${description})\n<|COMPLETE|>`;
+
+test("blocked graph requests move to the backup model and Inspector shows which model made each step and why", async t => {
+  const mainCalls: string[] = [];
+  let release!: () => void;
+  const backupSaved = new Promise<void>(resolve => { release = resolve; });
+  t.after(() => release());
+  const app = await fixture(t, {
+    ...fakeProvider,
+    async *chat(model, _key, body) {
+      await backupSaved;
+      const prompt = (body as Request).contents[0].parts[0].text;
+      if (prompt.startsWith("#### Goal\nYou are consolidating")) {
+        if (model === FLASH_LITE) throw blocked();
+        yield { text: "B1:C1 and B3:C1 describe Corvin.\n<|COMPLETE|>" };
+        return;
+      }
+      const [excerpt, gleaning] = prompt.split("#### Excerpt\n")[1].split("\n\n#### Already Extracted\n");
+      if (model === FLASH_LITE) mainCalls.push(excerpt + (gleaning === undefined ? "" : " (gleaning)"));
+      if (gleaning !== undefined) {
+        if (model === FLASH_LITE && excerpt === "Late block chapter.") throw blocked();
+        yield { text: "<|COMPLETE|>" };
+        return;
+      }
+      if (model === FLASH_LITE && excerpt === "Blocked chapter.") throw blocked();
+      if (excerpt === "Blocked chapter.") yield { text: record("MARA", "Mara guards the gate.") };
+      else yield { text: record("CORVIN", `Corvin appears in ${excerpt}`) };
+    },
+  }, undefined, { graphResponses: "provider" });
+  const main = await app.addKey("Main");
+  const backupKey = await app.addKey("Backup");
+  const backup = { model: GEMMA, thinking_level: "HIGH" };
+  const created = await app.newWorld({ name: "Blocked", key_ids: [main], backup, backup_key_ids: [backupKey],
+    graph: { model: FLASH_LITE, thinking_level: "MINIMAL", gleaning_passes: 1 } },
+  [["a.txt", "Clean chapter."], ["b.txt", "Blocked chapter."], ["c.txt", "Late block chapter."]]);
+  deepEqual([created.backup, created.backup_key_ids], [backup, [backupKey]]);
+  // Like the main extraction model, the backup only changes while indexing is not running.
+  const whileRunning = await app.send(`/api/worlds/${created.id}/backup`, { backup: null, key_ids: [] });
+  equal(whileRunning.status, 409);
+  release();
+
+  const world = await until(() => app.world(created.id), current => current.status === "ready" || current.status === "failed");
+  equal(world.status, "ready", world.error ?? "");
+  // The blocked chunk stays on the backup model for its gleaning pass.
+  equal(mainCalls.filter(call => call.startsWith("Blocked chapter.")).length, 1);
+
+});

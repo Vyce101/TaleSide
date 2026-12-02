@@ -1,10 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldToServer } from "node:timers/promises";
 import { CHAT_MODELS } from "../../shared/models.js";
-import type { BackupSettings, GraphProgress, GraphSettings, World } from "../../shared/types.js";
+import type { BackupSettings, ChatModel, GraphProgress, GraphSettings, World } from "../../shared/types.js";
 import { selectedKeys } from "../key-selections.js";
 import { all, get, run, transaction } from "../sqlite.js";
-import { encodeVector, type GeminiClient } from "../gemini.js";
+import { ContentBlocked, encodeVector, type GeminiClient } from "../gemini.js";
 import {
   consolidationPrompt, extractionPrompt, graphRequest, MAX_GRAPH_ATTEMPTS,
   newRecords, parseConsolidation, parseExtraction,
@@ -19,7 +19,11 @@ import { precedingChunkTextSql, type GraphWorldFields } from "../worlds/storage.
 
 type IndexedWorld = Pick<World, "id" | "model" | "dimensions" | "status" | "book_revision"> & GraphWorldFields & { index_number: number };
 type Chunk = { book_id: string; book: number; number: number; text: string; preceding: string };
-type Summary = { id: number; name: string; type: string | null; input: string };
+type Summary = { id: number; identity: string; name: string; type: string | null; input: string };
+type Route = { model: ChatModel; thinking_level: string; keys: string[]; backup: boolean };
+// Where a request belongs, so its failures can be saved against the chunk or graph record.
+type RequestTarget = { step: string; book_id?: string; chunk_number?: number; pass?: number; record_identity?: string };
+type Answer<T> = { value: T; model: string; backup: boolean; key_name: string | null; output: string };
 
 export class GraphRequestFailed extends Error {}
 
@@ -91,20 +95,52 @@ export class GraphJobs {
     world.id, world.index_number, after.book, after.number);
   }
 
+  private routes(world: IndexedWorld, settings: GraphSettings) {
+    const main: Route = { model: CHAT_MODELS.find(model => model.id === settings.model)!, thinking_level: settings.thinking_level,
+      keys: selectedKeys(this.db, "world_extraction_keys", world.id), backup: false };
+    const saved = savedBackup(this.db, world.id);
+    const keys = selectedKeys(this.db, "world_backup_keys", world.id);
+    const backupModel = saved && CHAT_MODELS.find(model => model.id === saved.model);
+    const backup: Route | undefined = saved && backupModel && keys.length
+      ? { model: backupModel, thinking_level: saved.thinking_level, keys, backup: true } : undefined;
+    return { main, backup };
+  }
+
+  private recordFailure(world: IndexedWorld, target: RequestTarget, route: Route, keyName: string | null, error: unknown) {
+    const blocked = error instanceof ContentBlocked;
+    run(this.db, `
+      INSERT INTO graph_failures (world_id, index_number, book_id, chunk_number, pass, record_identity, step, model, backup,
+        key_name, status, blocked, message, details, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, world.id, world.index_number, target.book_id ?? null, target.chunk_number ?? null, target.pass ?? null,
+    target.record_identity ?? null, target.step, route.model.id, Number(route.backup), keyName,
+    error instanceof RequestError ? error.status : null, Number(blocked),
+    error instanceof Error ? error.message : "The extraction model request failed.",
+    blocked ? JSON.stringify(error.details) : null, Date.now() / 1000);
+  }
+
   private async request<T>(world: IndexedWorld, settings: GraphSettings, prompt: string, signal: AbortSignal,
-    working: () => boolean, activity: IndexActivityRecorder, parse: (text: string) => T) {
-    const keys = selectedKeys(this.db, "world_extraction_keys", world.id);
-    const model = CHAT_MODELS.find(model => model.id === settings.model)!;
-    const payload = graphRequest(settings, prompt, model.max_output);
+    working: () => boolean, activity: IndexActivityRecorder, parse: (text: string) => T,
+    target: RequestTarget, preferBackup: boolean): Promise<Answer<T>> {
+    const { main, backup } = this.routes(world, settings);
+    let route = preferBackup && backup ? backup : main;
+    const payloadFor = (selected: Route) => graphRequest(
+      { model: selected.model.id, thinking_level: selected.thinking_level }, prompt, selected.model.max_output);
+    let payload = payloadFor(route);
+    if (route.backup) activity.step(`Using backup model · ${route.model.label}`);
     activity.input(JSON.stringify(payload, null, 2));
     for (let attempt = 1; ; attempt++) {
+      let keyName: string | null = null;
       try {
-        const { readKey } = this.keys.attempts("extraction", keys, signal).next().value!;
-        const key = readKey(identity => activity.request(`Request started · Attempt ${attempt}`, identity));
+        const { readKey } = this.keys.attempts("extraction", route.keys, signal).next().value!;
+        const label = route.backup ? "Backup request" : "Request";
+        const key = readKey(identity => {
+          keyName = identity.name;
+          activity.request(`${label} started · ${route.model.label} · Attempt ${attempt}`, identity);
+        });
         if (attempt > 1) activity.resetOutput();
         let answer = "";
         let received = false;
-        for await (const part of this.provider.chat(model.id, key, payload, signal, {
+        for await (const part of this.provider.chat(route.model.id, key, payload, signal, {
           requireComplete: true, onResponse: () => activity.step("Response received"),
         })) {
           signal.throwIfAborted();
@@ -118,9 +154,19 @@ export class GraphJobs {
         }
         signal.throwIfAborted();
         activity.step("Validating output");
-        return parse(answer);
+        return { value: parse(answer), model: route.model.id, backup: route.backup, key_name: keyName, output: answer };
       } catch (error) {
         if (!working()) throw error;
+        this.recordFailure(world, target, route, keyName, error);
+        if (error instanceof ContentBlocked && !route.backup && backup) {
+          activity.retry(error);
+          route = backup;
+          attempt = 0;
+          payload = payloadFor(route);
+          activity.step(`Switching to backup model · ${route.model.label}`);
+          activity.input(JSON.stringify(payload, null, 2));
+          continue;
+        }
         if (attempt === MAX_GRAPH_ATTEMPTS) {
           throw new GraphRequestFailed(error instanceof Error ? error.message : "The extraction model request failed.");
         }
@@ -131,8 +177,12 @@ export class GraphJobs {
 
   async extract(world: IndexedWorld, settings: GraphSettings, chunk: Chunk, signal: AbortSignal, working: () => boolean) {
     const key = [chunk.book_id, world.index_number, chunk.number] as const;
-    const passes = all<{ records: string }>(this.db, `
-      SELECT records FROM graph_passes WHERE book_id = ? AND index_number = ? AND chunk_number = ? ORDER BY pass
+    const passes = all<{ records: string; backup: number }>(this.db, `
+      SELECT records, backup FROM graph_passes WHERE book_id = ? AND index_number = ? AND chunk_number = ? ORDER BY pass
+    `, ...key);
+    // Every pass repeats the chunk text, so a chunk blocked once stays on the backup model.
+    const blockedBefore = passes.some(saved => saved.backup) || !!get(this.db, `
+      SELECT 1 FROM graph_failures WHERE book_id = ? AND index_number = ? AND chunk_number = ? AND blocked = 1 AND backup = 0
     `, ...key);
     const previous = newRecords(passes.flatMap(pass => JSON.parse(pass.records) as Extraction[]), []);
     const pass = passes.length;
@@ -141,8 +191,10 @@ export class GraphJobs {
       worldId: world.id, bookRevision: world.book_revision, kind: "extraction", name,
       location: { book: chunk.book, chunk: chunk.number, pass },
     }, signal, async activity => {
-      const records = await this.request(world, settings, extractionPrompt(chunk.preceding, chunk.text, pass ? previous : undefined),
-        signal, working, activity, text => parseExtraction(text, previous));
+      const answer = await this.request(world, settings, extractionPrompt(chunk.preceding, chunk.text, pass ? previous : undefined),
+        signal, working, activity, text => parseExtraction(text, previous),
+        { step: name, book_id: chunk.book_id, chunk_number: chunk.number, pass }, blockedBefore);
+      const records = answer.value;
       signal.throwIfAborted();
       const complete = pass >= settings.gleaning_passes || (pass > 0 && !newRecords(records, previous).length);
       transaction(this.db, () => {
@@ -150,8 +202,11 @@ export class GraphJobs {
           INSERT INTO graph_chunks (book_id, index_number, chunk_number, complete) VALUES (?, ?, ?, ?)
           ON CONFLICT (book_id, index_number, chunk_number) DO UPDATE SET complete = excluded.complete
         `, ...key, Number(complete));
-        run(this.db, "INSERT INTO graph_passes (book_id, index_number, chunk_number, pass, records) VALUES (?, ?, ?, ?, ?)",
-          ...key, pass, JSON.stringify(records));
+        run(this.db, `
+          INSERT INTO graph_passes (book_id, index_number, chunk_number, pass, records, model, key_name, backup, output)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, ...key, pass, JSON.stringify(records), answer.model, answer.key_name, Number(answer.backup),
+        answer.backup ? answer.output : null);
       });
       activity.step("Extraction saved");
       return complete;
@@ -169,11 +224,13 @@ export class GraphJobs {
       const generation = Number(run(this.db, "INSERT INTO graph_generations (world_id, dimensions) VALUES (?, ?)",
         world.id, world.dimensions).lastInsertRowid);
       const reused = this.db.prepare(`
-        SELECT description, characters, vector FROM graph_records WHERE generation = ? AND identity = ? AND fingerprint = ?
+        SELECT description, characters, vector, summary_model, summary_backup, summary_output
+        FROM graph_records WHERE generation = ? AND identity = ? AND fingerprint = ?
       `);
       const insert = this.db.prepare(`
         INSERT INTO graph_records (generation, identity, name, type, source, target, strength, fingerprint, input,
-          description, characters, vector) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          description, characters, vector, summary_model, summary_backup, summary_output)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const ids = new Map<string, number>();
       for (const record of graph) {
@@ -183,7 +240,8 @@ export class GraphJobs {
         const characters = description === null ? null : renderedLength({ name: record.name, type }, description);
         const { lastInsertRowid } = insert.run(generation, record.identity, record.name, type,
           record.source ? ids.get(record.source)! : null, record.target ? ids.get(record.target)! : null,
-          record.strength ?? null, record.fingerprint, record.input, description, characters, previous?.vector ?? null);
+          record.strength ?? null, record.fingerprint, record.input, description, characters, previous?.vector ?? null,
+          previous?.summary_model ?? null, previous?.summary_backup ?? 0, previous?.summary_output ?? null);
         ids.set(record.identity, Number(lastInsertRowid));
       }
       run(this.db, "UPDATE worlds SET graph_building = ? WHERE id = ?", generation, world.id);
@@ -197,7 +255,7 @@ export class GraphJobs {
     let lastError = "";
     while (working()) {
       const summary = get<Summary>(this.db, `
-        SELECT id, name, type, input FROM graph_records
+        SELECT id, identity, name, type, input FROM graph_records
         WHERE generation = ? AND vector IS NULL AND description IS NULL AND id > ? ORDER BY id LIMIT 1
       `, generation, after);
       if (!summary) break;
@@ -208,11 +266,19 @@ export class GraphJobs {
           worldId: world.id, bookRevision: world.book_revision, kind: "graph", name: "Graph summary",
           location: { record: summary.name },
         }, signal, async activity => {
-          const description = await this.request(world, settings, prompt, signal, working, activity,
-            text => parseConsolidation(text, summary.input));
+          const blockedBefore = !!get(this.db, `
+            SELECT 1 FROM graph_failures
+            WHERE world_id = ? AND index_number = ? AND record_identity = ? AND blocked = 1 AND backup = 0
+          `, world.id, world.index_number, summary.identity);
+          const answer = await this.request(world, settings, prompt, signal, working, activity,
+            text => parseConsolidation(text, summary.input), { step: "Graph summary", record_identity: summary.identity }, blockedBefore);
+          const description = answer.value;
           signal.throwIfAborted();
-          run(this.db, "UPDATE graph_records SET description = ?, characters = ? WHERE id = ?",
-            description, renderedLength(summary, description), summary.id);
+          run(this.db, `
+            UPDATE graph_records SET description = ?, characters = ?, summary_model = ?, summary_backup = ?, summary_output = ?
+            WHERE id = ?
+          `, description, renderedLength(summary, description), answer.model, Number(answer.backup),
+          answer.backup ? answer.output : null, summary.id);
           activity.step("Summary saved");
         });
       } catch (error) {

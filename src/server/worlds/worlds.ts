@@ -301,6 +301,7 @@ export class Worlds {
     this.require(id);
     transaction(this.db, () => {
       run(this.db, "DELETE FROM chunks WHERE book_id IN (SELECT id FROM books WHERE world_id = ?)", id);
+      run(this.db, "DELETE FROM graph_failures WHERE world_id = ?", id);
       run(this.db, `
         UPDATE worlds SET status = 'unindexed', index_number = index_number + 1, error = NULL,
           graph_published = NULL, graph_base = NULL, graph_building = NULL, book_revision = book_revision + 1 WHERE id = ?

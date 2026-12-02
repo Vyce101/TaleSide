@@ -170,7 +170,7 @@ export function parseConsolidation(text: string, input: string) {
   return body;
 }
 
-export function graphRequest(settings: GraphSettings, prompt: string, maxOutputTokens: number) {
+export function graphRequest(settings: Pick<GraphSettings, "model" | "thinking_level">, prompt: string, maxOutputTokens: number) {
   return {
     contents: [{ role: "user", parts: [{ text: prompt }] }],
     generationConfig: {

@@ -121,7 +121,7 @@ test("Tales use live passages and publish a graph from the whole queue, then reu
   const extractionId = inspector.active[0].id;
   deepEqual(inspector.events.filter(event => event.operation === extractionId).at(-1)?.keys, { count: 1, name: "Gemini" });
   const extraction = await app.call<ActivityDetail>(base + `/inspector-activity?operation=${extractionId}`);
-  equal(extraction.steps.find(step => step.label === "Request started · Attempt 1")?.key_name, "Gemini");
+  equal(extraction.steps.find(step => step.label === "Request started · Gemini 3.5 Flash-Lite · Attempt 1")?.key_name, "Gemini");
   const provisional = await app.call<InspectorMap>(base + "/inspector-map");
   equal(provisional.mode, "extracted");
   equal(provisional.nodes.length, 4);
