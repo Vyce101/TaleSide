@@ -235,6 +235,7 @@ details.inspector-card > summary small { display: block; padding-top: 4px; }
   border-radius: 10px; background: #333633; color: #b2b6b1; font-size: 10px; white-space: nowrap;
 }
 .inspector-chunk-status[data-state="complete"] { background: #263e32; color: #a9d6bd; }
+.inspector-chunk-flags { display: inline-flex; gap: 4px; margin-inline-start: 6px; }
 .inspector-chunk-flag {
   padding: 1px 6px; border-radius: 10px; background: #2f3a45; color: #b9cde0; font-size: 10px; font-weight: 500; white-space: nowrap;
 }

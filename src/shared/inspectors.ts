@@ -26,17 +26,20 @@ export type InspectorOverview = {
 };
 
 export type ChunkStatus = "pending" | "running" | "retrying" | "failed" | "complete" | "off";
+/** Which models produced a chunk's saved passes. Null until a pass is saved. */
+export type PassSource = "main" | "backup" | "mixed" | null;
 export type InspectorFailure = {
   step: string; pass: number | null; model: string; backup: boolean; key_name: string | null; status: number | null;
   blocked: boolean; message: string; at: number;
   details: { block_reason?: string; block_reason_message?: string; finish_reason?: string; finish_message?: string; safety_ratings?: unknown } | null;
 };
 export type InspectorChunk = { number: number; embedded: boolean; embedding_live: boolean; extraction: "pending" | "running" | "partial" | "complete" | "off" };
-export type InspectorChunkRow = InspectorChunk & { preview: string; embedding_status: ChunkStatus; extraction_status: ChunkStatus; entities: number; relationships: number };
+export type InspectorChunkRow = InspectorChunk & { preview: string; embedding_status: ChunkStatus; extraction_status: ChunkStatus;
+  entities: number; relationships: number; source: PassSource; blocked: boolean };
 export type InspectorBookPage = { items: InspectorChunkRow[]; more: boolean };
 export type InspectorChunkDetail = InspectorChunk & {
   book: number; book_name: string; text: string; preceding: string;
-  embedded_characters: number | null; characters: number;
+  embedded_characters: number | null; characters: number; source: PassSource; blocked: boolean;
   // model is null for passes saved before models were recorded. output is kept only for backup passes.
   passes: { number: number; records: Extraction[]; model: string | null; key_name: string | null; backup: boolean;
     input: string; output: string | null }[];

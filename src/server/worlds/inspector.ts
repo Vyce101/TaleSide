@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Extraction } from "../../shared/extraction.js";
 import type {
   ActivityDetail, ActivityKind, ChunkStatus, InspectorBookPage, InspectorChunk, InspectorChunkRow, InspectorChunkDetail, InspectorOverview, InspectorStage,
+  PassSource,
 } from "../../shared/inspectors.js";
 import { extractionPrompt, newRecords } from "../graph/extraction.js";
 import { readFailures } from "./graph-failures.js";
@@ -19,6 +20,22 @@ const chunkStatus = `c.number, c.vector IS NOT NULL AS embedded,
 const chunkJoin = `FROM books b JOIN chunks c ON c.book_id = b.id
   LEFT JOIN graph_chunks g ON g.book_id = b.id AND g.index_number = c.index_number AND g.chunk_number = c.number`;
 const chunkScope = "b.world_id = ? AND c.index_number = ?";
+// "Blocked" means Google blocked the main model at least once for this chunk.
+const passSourceSql = `
+  (SELECT count(*) FROM graph_passes p WHERE p.book_id = b.id AND p.index_number = c.index_number
+    AND p.chunk_number = c.number AND p.backup = 0) AS main_passes,
+  (SELECT count(*) FROM graph_passes p WHERE p.book_id = b.id AND p.index_number = c.index_number
+    AND p.chunk_number = c.number AND p.backup = 1) AS backup_passes,
+  EXISTS (SELECT 1 FROM graph_failures f WHERE f.book_id = b.id AND f.index_number = c.index_number
+    AND f.chunk_number = c.number AND f.blocked = 1 AND f.backup = 0) AS blocked`;
+type PassSourceRow = { main_passes: number; backup_passes: number; blocked: number };
+
+function passSource({ main_passes, backup_passes }: PassSourceRow): PassSource {
+  if (main_passes && backup_passes) return "mixed";
+  if (backup_passes) return "backup";
+  return main_passes ? "main" : null;
+}
+
 function stages(world: World, activeNames: string[]): InspectorStage[] {
   const live = world.status === "creating" || world.status === "pausing";
   const quiet = world.status === "paused" ? "Paused" : world.status === "failed" ? "Interrupted" : "Waiting";
@@ -91,14 +108,19 @@ export class WorldInspector {
         (SELECT json_array(count(*) FILTER (WHERE j.value ->> '$.kind' = 'entity'),
                            count(*) FILTER (WHERE j.value ->> '$.kind' = 'relationship'))
          FROM graph_passes p, json_each(p.records) j
-         WHERE p.book_id = b.id AND p.index_number = c.index_number AND p.chunk_number = c.number) AS extraction_counts
+         WHERE p.book_id = b.id AND p.index_number = c.index_number AND p.chunk_number = c.number) AS extraction_counts,
+        ${passSourceSql}
       ${chunkJoin} WHERE ${chunkScope} AND b.id = ?
         AND (? = '' OR instr(lower(substr(b.working, c.start + 1, c.end - c.start)), lower(?)) > 0)
       ORDER BY c.number`);
     const items: InspectorChunkRow[] = [];
     let matched = 0;
-    const rows = prepared.iterate(id, world.index_number, bookId, query, query) as Iterable<ChunkRow & { preview: string; extraction_counts: string }>;
+    const rows = prepared.iterate(id, world.index_number, bookId, query, query) as Iterable<ChunkRow & PassSourceRow & { preview: string; extraction_counts: string }>;
     for (const row of rows) {
+      const source = passSource(row);
+      const blocked = Boolean(row.blocked);
+      if (filter === "backup" && source !== "backup" && source !== "mixed") continue;
+      if (filter === "blocked" && !blocked) continue;
       const chunk = this.chunk(world, row, book.number, active);
       const embedding: ChunkStatus = chunk.embedded ? "complete" :
         flagged("embedding", row.number) ?? (chunk.embedding_live ? "running" : "pending");
@@ -112,7 +134,7 @@ export class WorldInspector {
       const [entities, relationships] = JSON.parse(row.extraction_counts) as [number, number];
       const snippet = Array.from(row.preview);
       const preview = snippet.length > 120 ? snippet.slice(0, 120).join("").trimEnd() + "…" : row.preview;
-      items.push({ ...chunk, preview, embedding_status: embedding, extraction_status: extraction, entities, relationships });
+      items.push({ ...chunk, preview, embedding_status: embedding, extraction_status: extraction, entities, relationships, source, blocked });
       if (items.length > PAGE_SIZE) break;
     }
     return { items: items.slice(0, PAGE_SIZE), more: items.length > PAGE_SIZE };
@@ -122,9 +144,9 @@ export class WorldInspector {
     const world = requireWorld(this.db, id);
     if (world.book_revision !== revision) throw new RequestError("The World changed since this source was opened.", 409);
     const overlap: number = world.graph_settings ? JSON.parse(world.graph_settings).preceding_context : 0;
-    const row = get<ChunkRow & { book_id: string; book_name: string; text: string; preceding: string;
+    const row = get<ChunkRow & PassSourceRow & { book_id: string; book_name: string; text: string; preceding: string;
       embedded_characters: number; characters: number }>(this.db, `
-      SELECT ${chunkStatus}, b.id AS book_id, b.name AS book_name,
+      SELECT ${chunkStatus}, ${passSourceSql}, b.id AS book_id, b.name AS book_name,
         substr(b.working, c.start + 1, c.end - c.start) AS text, ${precedingChunkTextSql} AS preceding,
         c.end - c.start AS characters, c.embed_end - c.start AS embedded_characters
       ${chunkJoin}
@@ -148,7 +170,8 @@ export class WorldInspector {
     const status = this.chunk(world, row, book);
     return { ...status, book, book_name: row.book_name, text: row.text,
       preceding: row.started || status.extraction === "running" ? row.preceding : "",
-      embedded_characters: row.embedded ? row.embedded_characters : null, characters: row.characters, passes, failures };
+      embedded_characters: row.embedded ? row.embedded_characters : null, characters: row.characters,
+      source: passSource(row), blocked: Boolean(row.blocked), passes, failures };
   }
 
   activityDetail(id: string, operation: number): ActivityDetail {

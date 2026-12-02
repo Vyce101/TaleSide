@@ -55,6 +55,13 @@ test("blocked graph requests move to the backup model and Inspector shows which 
   equal(mainCalls.filter(call => call.startsWith("Blocked chapter.")).length, 1);
 
   const base = `/api/worlds/${world.id}`;
+  const rows = await Promise.all(world.books.map(book => app.call<InspectorBookPage>(`${base}/inspector-book?book=${book.id}`)));
+  deepEqual(rows.map(page => [page.items[0].source, page.items[0].blocked]), [["main", false], ["backup", true], ["mixed", true]]);
+  const blockedOnly = await app.call<InspectorBookPage>(`${base}/inspector-book?book=${world.books[0].id}&filter=blocked`);
+  equal(blockedOnly.items.length, 0);
+  const backupOnly = await app.call<InspectorBookPage>(`${base}/inspector-book?book=${world.books[2].id}&filter=backup`);
+  equal(backupOnly.items.length, 1);
+
   const chunk = await app.call<InspectorChunkDetail>(`${base}/inspector-chunk?book=2&chunk=1&revision=${world.book_revision}`);
   deepEqual(chunk.passes.map(pass => [pass.model, pass.backup, pass.key_name]), [[GEMMA, true, "Backup"], [GEMMA, true, "Backup"]]);
   ok(chunk.passes[0].output?.includes("MARA"));

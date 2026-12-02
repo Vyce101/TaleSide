@@ -99,7 +99,7 @@ export function createWorldInspector(panel: HTMLElement, worldUpdated: (world: W
     if (tab === "overview") view = overviewView(change);
     else if (tab === "activities") view = activityView(id => read<ActivityDetail>("inspector-activity", { operation: String(id) }), sourceMarker);
     else if (tab === "books") view = booksView(
-      (bookId, offset) => read<InspectorBookPage>("inspector-book", { book: bookId, offset: String(offset) }),
+      (bookId, offset, filter) => read<InspectorBookPage>("inspector-book", { book: bookId, offset: String(offset), filter }),
       (book, chunk) => {
         if (data) void showChunk(book, chunk, data.world.book_revision, "extraction");
       },

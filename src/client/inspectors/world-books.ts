@@ -2,9 +2,12 @@ import type { ChunkStatus, InspectorBookPage, InspectorChunkRow, InspectorChunkD
 import type { Book } from "../../shared/types.js";
 import { icon } from "../view.js";
 import { failureList, modelLabel } from "./failures.js";
-import { backControl, button, count, el, heading, muted, notice, patchList, reader, readerHeading, setMeter } from "./ui.js";
+import { backControl, button, choices, count, el, heading, muted, notice, patchList, reader, readerHeading, setMeter } from "./ui.js";
 
-type LoadBookPage = (bookId: string, offset: number) => Promise<InspectorBookPage>;
+export type ChunkFilter = "all" | "backup" | "blocked";
+type LoadBookPage = (bookId: string, offset: number, filter: ChunkFilter) => Promise<InspectorBookPage>;
+
+const sourceLabels = { backup: "Backup", mixed: "Mixed" } as const;
 
 function percent(book: Book, graph: boolean) {
   if (!book.total_chunks) return 0;
@@ -119,7 +122,7 @@ export function booksView(loadBookPage: LoadBookPage, openChunk: (book: number, 
   let overview: InspectorOverview;
   let opened: {
     id: string; root: HTMLElement; list: HTMLElement; next: HTMLButtonElement; error: HTMLElement; progress: HTMLProgressElement;
-    trigger: HTMLElement; pages: number; request: number; refreshKey: string;
+    trigger: HTMLElement; pages: number; request: number; refreshKey: string; filter: ChunkFilter;
   } | undefined;
 
   function returnToBooks() {
@@ -135,7 +138,7 @@ export function booksView(loadBookPage: LoadBookPage, openChunk: (book: number, 
   const chunkCard = (book: number, item: InspectorChunkRow) => {
     const control = button("", () => openChunk(book, item.number), "inspector-chunk-row");
     const title = el("span", "inspector-chunk-title");
-    title.append(el("strong"), el("small", "inspector-muted"));
+    title.append(el("strong"), el("small", "inspector-muted"), el("span", "inspector-chunk-flags"));
     const description = el("span", "inspector-chunk-description");
     description.append(title, el("span", "inspector-muted inspector-chunk-preview"));
     const statuses = el("span", "inspector-chunk-statuses");
@@ -154,6 +157,8 @@ export function booksView(loadBookPage: LoadBookPage, openChunk: (book: number, 
     if (item.entities || item.relationships) {
       title.children[1].setAttribute("aria-label", `${item.entities} entities, ${item.relationships} relationships`);
     }
+    title.children[2].replaceChildren(...[item.source === "backup" || item.source === "mixed" ? flag(sourceLabels[item.source]) : null,
+      item.blocked ? flag("Blocked", "blocked") : null].filter(badge => badge !== null));
     const cleaned = item.preview.replace(/\b\d+\s*\|\s*P\s*a\s*g\s*e\b|\bPage\s+\d+\b/gi, "").replace(/\s+/g, " ").trim();
     snippet.textContent = cleaned || item.preview.replace(/\s+/g, " ").trim();
     const updateBadge = (target: HTMLElement, kind: "Embedded" | "Extracted", status: ChunkStatus) => {
@@ -177,13 +182,14 @@ export function booksView(loadBookPage: LoadBookPage, openChunk: (book: number, 
     try {
       const pages = [];
       for (let page = 0; page < state.pages; page++) {
-        pages.push(await loadBookPage(book.id, page * 60));
+        pages.push(await loadBookPage(book.id, page * 60, state.filter));
         if (opened !== state || run !== state.request) return;
         if (!pages.at(-1)?.more) break;
       }
       const items = pages.flatMap(page => page.items);
       state.next.hidden = !pages.at(-1)?.more;
-      state.error.replaceChildren(...(items.length ? [] : [muted("No chunks in this book yet.")]));
+      const emptyText = state.filter === "all" ? "No chunks in this book yet." : "No matching chunks.";
+      state.error.replaceChildren(...(items.length ? [] : [muted(emptyText)]));
       patchList(state.list, items, item => String(item.number), item => chunkCard(book.number, item), updateChunk);
     } catch (error) {
       if (opened === state && run === state.request && root.isConnected) state.error.replaceChildren(notice(error, () => { void populate(); }));
@@ -201,11 +207,18 @@ export function booksView(loadBookPage: LoadBookPage, openChunk: (book: number, 
     const error = el("div");
     const progress = el("progress", "inspector-meter inspector-book-progress");
     const state = { id: bookId, root: detail, list: chunkList, next: more, error, progress, trigger,
-      pages: 1, request: 0, refreshKey: "" };
+      pages: 1, request: 0, refreshKey: "", filter: "all" as ChunkFilter };
+    const filters = choices<ChunkFilter>([["all", "All"], ["backup", "Backup only"], ["blocked", "Blocked"]], "all", value => {
+      state.filter = value;
+      state.pages = 1;
+      chunkList.replaceChildren();
+      void populate();
+    });
+    filters.setAttribute("aria-label", "Chunk filter");
     opened = state;
     const back = backControl("Books", returnToBooks);
     more.hidden = true;
-    detail.append(readerHeading(book.name, back), progress, error, chunkList, more);
+    detail.append(readerHeading(book.name, back), progress, filters, error, chunkList, more);
     catalogue.hidden = true;
     root.append(detail);
     root.closest(".inspector-main")?.scrollTo(0, 0);
